@@ -1,0 +1,6 @@
+.env
+venv/
+__pycache__/
+data/raw/*
+!data/raw/taxi_zone_lookup.csv
+*.parquet

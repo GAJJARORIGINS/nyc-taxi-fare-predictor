@@ -1,0 +1,243 @@
+# NYC Taxi Fare Predictor — Learning Notes
+
+Personal notes from building this project. Written as I went, in my own words. Meant to remind me of what I learned so I do not forget it.
+
+---
+
+## Setup and environment
+
+Virtual environment is a private library box per project. Keeps versions from conflicting between projects. Must activate each new terminal session. The `(venv)` in the prompt confirms it is active.
+
+requirements.txt is a recipe file. Anyone can rebuild my exact environment from it in one command.
+
+data/raw is sacred. Never edit original downloaded data. Cleaning always makes new files in data/processed.
+
+Everything for the project lives inside the project folder. venv, data, notebooks, all of it. Makes the project portable as one unit.
+
+The terminal always acts on wherever it currently is (working directory). Always check with `pwd` before creating files or folders.
+
+Python 3.14 was too new for the data science ecosystem. Libraries had not caught up yet. Lesson: use the second-newest stable Python release for data science. 3.12 is a safe pick right now.
+
+VS Code has two different Python "presences." The venv in the terminal (shown by the `(venv)` prefix) and the notebook kernel (shown top-right of notebook). Both need to match. If they do not, nothing installed in the venv shows up in the notebook.
+
+First import in a fresh session is slow because of cold cache. Subsequent imports are instant. Do not kill the kernel because of a slow first import, only kill it after 3+ minutes of nothing.
+
+After a major environment change (rebuild venv, switch Python versions), VS Code often needs a full window reload to refresh its kernel registry. Command Palette → Developer: Reload Window.
+
+## Common errors and their fixes
+
+| Error | What it means | How I fixed it |
+|---|---|---|
+| `git not recognized` | Git installed but PATH not refreshed | Restart VS Code |
+| `running scripts is disabled` | PowerShell blocks scripts by default | Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned |
+| Long Path error during pip install | Windows 260-character path limit | Registry edit LongPathsEnabled=1 + reboot |
+| Pandas import hanging forever | Used Python 3.14 — libraries not ready for it | Rebuilt venv with Python 3.12 |
+| Access denied deleting venv | Python process still holding files open | Shutdown notebook kernel, close terminal, retry |
+| Kernel will not connect after rebuild | VS Code cached old kernel path | Developer: Reload Window from Command Palette |
+
+## Terminal commands used
+
+Windows has two shells, Command Prompt and PowerShell. They use different command syntax. VS Code defaults to PowerShell. Use PowerShell syntax like `Remove-Item -Recurse -Force venv`, not CMD syntax like `rmdir /s /q venv`.
+
+| Command | What it does |
+|---|---|
+| `pwd` | Where am I right now |
+| `ls` | What is in this folder |
+| `cd foldername` | Go into a folder |
+| `cd ..` | Go up one folder |
+| `mkdir foldername` | Make a new folder |
+| `code .` | Open this folder in VS Code |
+| `python --version` | Check active Python version |
+| `python -m venv venv` | Create a virtual environment |
+| `.\venv\Scripts\Activate.ps1` | Activate venv on Windows PowerShell |
+| `deactivate` | Turn off the venv |
+| `pip install -r requirements.txt` | Install all libraries from recipe |
+| `pip list` | Show what is installed |
+| `Remove-Item -Recurse -Force venv` | Delete venv folder (PowerShell) |
+| `py -3.12 -m venv venv` | Create venv using a specific Python version |
+
+---
+
+## First look at data
+
+`df.head()` shows what typical data looks like. `df.describe()` shows what extreme data looks like. Clean-looking heads hide dirty tails. Always run `describe()` early.
+
+The count row in `df.describe()` tells you about missing data. If count is less than total rows, that column has nulls. Columns sharing the same lower count often have nulls in the same rows. This is how I spotted the passenger_count issue.
+
+Real-world data is dirty. Most of the work is finding and fixing the dirt, not building the model. Interviewers respect the "what I cleaned and why" story more than the model choice.
+
+`(df["column"] < 0).sum()` creates a True/False for every row and counts the Trues. This is how you count rows matching a condition in pandas. I will use this constantly.
+
+Always quantify bad data before removing it. Is it 0.5% or 50% of the dataset? That completely changes the approach. Deleting blind is how people accidentally destroy their dataset.
+
+---
+
+## Cleaning the data
+
+A model learns the pattern between inputs and outputs. Garbage outputs (like negative fares) attached to normal inputs teach the model a false pattern. Removing them is not "hiding data," it is removing lies so the true pattern is learnable.
+
+Do not guess outlier cutoffs. Use percentiles (`.quantile()`) to see where the values suddenly jump from sensible to absurd. That jump point is the cutoff, justified by the data instead of a hunch.
+
+`.quantile([list of fractions])` reveals where real data ends and outliers begin. Look for the discontinuity, where numbers stop climbing gradually and suddenly explode. That is the defensible cleaning cutoff.
+
+Filling missing values with a simple statistic (mean, median, mode) is called imputation. Usually a one-liner. Do not reach for a complex tool like SVD when a simple one fits.
+
+Mean is for continuous data like fare amounts. Mode is for discrete counts and categories. Match the statistic to the data type. Do not fill passenger_count with 1.37 passengers.
+
+Filtering pattern: `df[(cond1) & (cond2)]` keeps rows where all conditions are True. Each condition needs its own parentheses. `&` means AND, `|` means OR. Always make a new dataframe, never overwrite the raw one.
+
+When you remove more data than expected, do not proceed. Diagnose. Test each filter condition separately to find which one is the heavy hitter. Nulls silently fail `>` and `<` comparisons, so they get dropped without warning. This was the 19% bug I hit.
+
+Order of operations in cleaning matters. Impute (fill nulls) BEFORE filtering, or your filter silently deletes the rows you meant to repair. This is the fix for the 19% bug.
+
+Cleaning is iterative. Every EDA plot can reveal a new cleaning rule. I already went through two cleaning passes because EDA showed additional issues (upper cap on distance, negative durations).
+
+Save cleaned data after every significant transformation pass. Treat saved parquets as checkpoints in a video game, save often, save after big moments.
+
+Cleaning cutoffs are not arbitrary if I can name two things: where the data shows real values end, and how much safety margin I added. "99.9% under 99 min, capped at 240 to give 2.4x margin while cutting garbage" is a defensible one-line justification.
+
+---
+
+## EDA (exploratory data analysis)
+
+A histogram bins your data and shows how often each bin appears. It is how you see a distribution. Too few bins hides detail, too many makes it noisy. `bins=100` is a sensible default.
+
+When data is right-skewed (tall peak at low values, long thin tail toward high values), the mean is pulled up by the tail and misleads. The median describes typical values better.
+
+For 3M+ rows, never scatter plot everything. Sample first with `df.sample(n, random_state=42)`. The `alpha` trick reveals point density in overplotted scatters. Dark patches show where the data actually lives.
+
+`random_state=42` makes samples reproducible. Same rows every time. Without it, results change on each run and cannot be trusted.
+
+When a scatter plot is unreadable, the data is usually telling me about outliers, not about itself. Run quantiles to find them, decide a cutoff, re-clean, re-plot. A bad chart is the data complaining, not me failing.
+
+A good EDA scatter plot answers two questions at once: is there a signal to model (the cloud), and what special cases will my model need to handle (stripes, clusters, columns).
+
+Axis customizations like `plt.xticks()`, `plt.yticks()`, `plt.grid()`, `MultipleLocator` apply to the CURRENT plot only. Each new `plt.figure()` starts fresh. For settings everywhere (default size, gridlines), use `plt.rcParams` at the top of the notebook.
+
+For datetime columns, use the `.dt` accessor: `.dt.hour`, `.dt.dayofweek`, `.dt.month`, `.dt.minute`. This is the most important pattern for time-series feature engineering.
+
+Pandas day-of-week convention: Monday = 0, Sunday = 6. Not Sunday-first like some other languages. Memorize this or trip over it.
+
+`df.groupby("col")["target"].mean()` is the workhorse of pandas analysis. It splits rows into buckets by col, then computes a single number per bucket. Mean, sum, count, median all work. This is how to ask "what is the average X for each Y" in one line.
+
+`.groupby(...).size()` counts rows per group. Use this for trip counts, not averages of some value.
+
+When grouping by a recurring unit (minute-of-hour, hour-of-day, day-of-week), each bucket sums across all repetitions of that unit in the data. Bar height labeled "minute 23" is not "trips per minute," it is "all minute-23s across the whole dataset added together." Always know whether I am plotting rates or totals.
+
+Granularity must match the phenomenon being studied. Hour-of-day has rush-hour patterns. Minute-of-hour does not. Adding noise features makes the model worse, not better. Always ask "is there a real-world reason this should vary" before engineering a feature.
+
+Trying a feature and finding it has no signal is a valid EDA outcome, not a failure. Negative results save you from training on noise.
+
+An average can be high either because individual values are high OR because the mix of values changed. The 5 AM fare average was high because trip composition shifted toward airport runs, not because per-mile prices were higher. This is one reason `groupby().mean()` can mislead.
+
+When you see a counterintuitive average, ask "is the mean high because values are high, or because the mix changed?" Verify by checking the composition of the group.
+
+Lambda functions inside `.apply()` are useful for small custom calculations without defining a full named function. `lambda s: (s == 2).mean() * 100` means "given a series, compute the percent that equal 2."
+
+When trying to understand a baseline pattern in mixed-population data, slice out the high-impact subgroups first (like airport trips) and re-run. This shows the pattern of typical rides without outliers dominating.
+
+Averages alone are dangerous. They lie three ways: mean can be inflated by mix shift, small differences can look meaningful but be noise, and equal weights get assigned to unequal group sizes. Fix: always pair an aggregate with its volume. Means plus counts together. Never one without the other.
+
+`.groupby(["col1", "col2"]).agg().unstack()` is the 2D grouping pattern. Goes from 1D (average X by category Y) to 2D (average X by Y × Z). Heatmaps make that 2D table instantly readable. Use whenever I suspect two categorical features interact.
+
+Heatmaps reveal what 1D charts cannot. Day-of-week alone showed little variation. Hour-of-day showed the airport spike. But the heatmap showed the spike has structure, stronger on weekdays than weekends because rider mix differs by day even at the same hour. Interactions exist between features even when neither is strong alone.
+
+Linear models need explicit interaction features to learn day × hour effects. Tree models like XGBoost, LightGBM, Random Forest learn interactions automatically by branching on multiple features in sequence. This is one reason tree models often win on tabular data.
+
+Always look at a chart I made and say what I see out loud. If I just generate plots without interpreting them, I am not doing EDA, I am decorating the notebook.
+
+Periodically summing up progress keeps a project from feeling like a fog of cells. Do a recap after each big milestone.
+
+---
+
+## Domain knowledge learned along the way
+
+NYC yellow taxi RatecodeID meanings:
+- 1 = Standard meter
+- 2 = JFK flat rate (fixed ~$70 to/from Manhattan)
+- 3 = Newark flat rate
+- 4 = Nassau or Westchester
+- 5 = Negotiated fare
+- 6 = Group ride
+
+Pricing schemes hidden in a category column can completely violate the main predictive relationship (like distance → fare). Always check if the data has special-case pricing modes before modeling. RatecodeID is the giveaway here.
+
+The $70 JFK flat rate appeared four times in the same dataset seen four different ways: histogram bump, scatter plot horizontal stripe, long-trip segment median, RatecodeID=2 count. When one pattern shows up in multiple views, it is real and worth engineering as a feature.
+
+`tpep` prefix on column names means "Taxi & Limousine Commission processed" (yellow cabs). Green cabs use `lpep_`.
+
+Yellow cabs are only a slice of NYC ridership, roughly 100k trips/day, about 3-5% of NYC ride volume. Uber/Lyft do 5-6x more. Green cabs, subway, and buses are separate. Always know the scope of the data, not just its size.
+
+---
+
+## Feature engineering
+
+Feature engineering is transforming raw columns into features the model can actually learn from. It is where domain knowledge meets data, and often where projects win or lose.
+
+Fancy models on basic features lose to simple models on good features, every time. XGBoost on raw data does worse than Linear Regression on well-engineered data.
+
+Feature engineering is guided guessing, not proof. Use world knowledge to brainstorm, use EDA to filter, use model feedback to refine. Nobody gets it right on the first pass, that is normal.
+
+Three inputs drive good feature engineering: common sense and world knowledge, what the EDA shows, and trial and error at the modeling stage. First pass is always rough. Add plausible features, train, check feature importance, remove weak ones.
+
+A feature can have weak main effects but strong interaction effects. Day-of-week alone barely moves the fare. But day-of-week × hour ("Friday at 11 PM") could be much more predictive. Do not reject weak-individual features too early, they may matter when paired.
+
+Pattern for building binary flag features:
+1. Ask a yes/no question of one or more columns
+2. Get True/False for every row
+3. Convert to 1/0 with `.astype(int)`
+4. Store as new column
+
+`.isin([list])` is the pandas way to ask "is this value in this list of allowed values?" Very useful for creating flag columns from categories.
+
+When combining conditions with `&` in pandas, each condition needs its own parentheses. `(cond1) & (cond2)` works. `cond1 & cond2` gives weird errors. Pandas quirk, remember it.
+
+One notebook per stage: `01_cleaning`, `02_eda`, `03_features`, `04_modeling`. Each loads the latest checkpoint from disk and saves the next. This is the professional pattern. Recruiters see repo structure and know I understand ML pipelines.
+
+---
+
+## Toolkit summary
+
+### Pandas patterns I now know
+- `pd.read_parquet("path")` — load
+- `df.shape`, `df.head()`, `df.info()`, `df.describe()` — first look
+- `df["col"].dtype`, `df["col"].value_counts()`, `df["col"].isnull().sum()`, `df["col"].median()` — column checks
+- `df["col"].quantile([0.5, 0.9, 0.99, 0.999, 0.9999, 1.0])` — find outlier cliff
+- `(df["col"] < x).sum()` — count matching rows
+- `df["col"].fillna(value)` — impute missing values
+- `df["col"].apply(function)` — row-wise transformation
+- `df["col"].isin([list])` — check for membership
+- `df[cond1 & cond2]` — filter with multiple conditions
+- `df.groupby("col")["target"].mean()` — average target per category
+- `df.groupby("col")["target"].describe()` — full stats per category
+- `df.groupby(["col1","col2"])["target"].mean().unstack()` — 2D grouping for heatmaps
+- `df.sample(n, random_state=42)` — random subset
+- `df["col"].dt.hour, .dt.dayofweek, .dt.month, .dt.minute` — datetime pieces
+- `(end - start).dt.total_seconds() / 60` — time difference in minutes
+- `df.to_parquet("path")` — save processed dataframe
+
+### Plotting patterns I now know
+- `sns.histplot(data, bins=100)` — distribution shape
+- `sns.scatterplot(data, x, y, alpha=0.3, s=10)` — two-variable relationship
+- `series.plot(kind="bar")` — compare categories
+- `sns.heatmap(2d_data, cmap="YlOrRd")` — 2D relationships
+- `plt.figure(figsize=(w, h))` — chart size
+- `plt.title(), plt.xlabel(), plt.ylabel()` — labels
+- `plt.xticks(range(...))`, `plt.yticks(range(...))` — custom ticks
+- `plt.grid(True, alpha=0.3)` — faint gridlines
+- `plt.show()` — render
+
+---
+
+## Big picture lessons
+
+1. Data cleaning is 80% of the job, not modeling.
+2. Real-world data has hidden garbage that only shows up when you dig. Always dig.
+3. Nulls are invisible killers in pandas filters.
+4. Percentiles are the honest way to find outlier cutoffs.
+5. Averages lie unless paired with counts.
+6. Mix shifts in a group can create dramatic-looking patterns that are not really about the variable I am charting.
+7. Feature engineering is trial and error guided by domain knowledge and EDA.
+8. Save clean data after every meaningful pass. Do not redo work.
+9. One notebook per stage. Load previous, save next.
+10. Every unexpected result is worth diagnosing, not shrugging at.
